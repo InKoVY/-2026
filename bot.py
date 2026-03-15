@@ -271,34 +271,36 @@ async def process_image_file(update: Update, context: ContextTypes.DEFAULT_TYPE,
     ai_reasons = ai.get("reasons", [])
     ai_reasons_text = "\n".join([f"• {r}" for r in ai_reasons[:3]]) if ai_reasons else "• Нет данных"
 
-    if ai_conf >= 0.75:
+    # 1.1 Сильный AI -> сразу отклоняем
+    if ai.get("is_ai_generated"):
         await update.message.reply_text(
             "🚫 Фото отклонено!\n\n"
-            "🤖 Первый этап проверки: фото, вероятно, сгенерировано нейросетью.\n"
+            "🤖 Первый этап проверки показал, что фото очень похоже на AI-генерацию.\n"
             f"📊 Уверенность: {int(ai_conf * 100)}%\n\n"
             f"📝 Причины:\n{ai_reasons_text}\n\n"
-            "🔄 Попробуйте отправить реальное фото 📸",
+            "🔄 Пожалуйста, отправьте реальное фото 📸",
             reply_markup=menu(user.id),
         )
         context.user_data.clear()
         return ConversationHandler.END
 
-    suspicious_ai = False
-    if 0.45 <= ai_conf < 0.75:
-        suspicious_ai = True
+    # 1.2 Подозрение на AI -> НЕ отклоняем, но потом только админу
+    suspicious_ai = ai.get("suspicious", False)
+    if suspicious_ai:
         await update.message.reply_text(
-            "⚠️ Фото выглядит подозрительно\n\n"
-            "🤖 Есть признаки AI-генерации, но уверенность недостаточно высокая.\n"
-            f"📊 Уверенность: {int(ai_conf * 100)}%\n\n"
+            "⚠️ Фото подозрительно похоже на AI\n\n"
+            f"📊 Уверенность: {int(ai_conf * 100)}%\n"
             f"📝 Причины:\n{ai_reasons_text}\n\n"
-            "➡️ Продолжаю второй этап проверки..."
+            "➡️ Продолжаю второй этап проверки.\n"
+            "Если это окажется свалка — заявка всё равно пойдёт на проверку админу."
         )
 
     # 2) ЭТАП 2 — classifier
     cls = classifier.classify(path)
     if cls.get("class") == "error":
         await update.message.reply_text(
-            "❌ Ошибка анализа изображения.\nПопробуйте другое фото.",
+            "❌ Ошибка анализа изображения.\n"
+            "Попробуйте другое фото.",
             reply_markup=menu(user.id),
         )
         context.user_data.clear()
@@ -316,6 +318,7 @@ async def process_image_file(update: Update, context: ContextTypes.DEFAULT_TYPE,
         f"📈 Вероятности:\n{probs_text(probs)}"
     )
 
+    # 2.1 Если не свалка — отклоняем
     if predicted != "garbage":
         if predicted == "construction":
             reason = "🏗️ На фото обнаружены стройматериалы."
@@ -323,7 +326,7 @@ async def process_image_file(update: Update, context: ContextTypes.DEFAULT_TYPE,
             reason = "❓ На фото не обнаружена свалка."
 
         if suspicious_ai:
-            reason += "\n⚠️ Также есть признаки AI-генерации."
+            reason += "\n⚠️ Дополнительно: фото имеет признаки AI-генерации."
 
         await update.message.reply_text(
             "❌ Заявка не создана.\n\n"
@@ -334,13 +337,14 @@ async def process_image_file(update: Update, context: ContextTypes.DEFAULT_TYPE,
         context.user_data.clear()
         return ConversationHandler.END
 
-    await update.message.reply_text("✅ Второй этап: на фото обнаружена свалка 🗑️\n⏳ Определяю местоположение...")
+    # 2.2 Если это свалка
+    await update.message.reply_text("✅ На фото обнаружена свалка 🗑️\n⏳ Определяю местоположение...")
 
     context.user_data["suspicious_ai"] = suspicious_ai
     context.user_data["ai_confidence"] = ai_conf
     context.user_data["ai_reasons"] = ai_reasons
 
-    # 3) EXIF/XMP location
+    # 3) Метаданные EXIF/XMP
     meta_loc = await asyncio.to_thread(extract_location_from_metadata, path)
     if meta_loc.get("found"):
         lat = meta_loc["latitude"]
@@ -396,7 +400,7 @@ async def process_image_file(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await update.message.reply_text(msg)
         return await show_confirmation(update, context)
 
-    # 5) Ручной выбор
+    # 5) Если не нашли — просим район/геолокацию
     await update.message.reply_text(
         "📍 Не удалось определить место автоматически.\n\n"
         "Выберите район кнопкой или отправьте геолокацию вручную."
@@ -598,7 +602,7 @@ async def route_report(bot, report_id: int, data: dict) -> str:
     """
     Двухэтапная маршрутизация:
     1. Если есть подозрение на AI -> только админу
-    2. Если уверенность низкая -> админу
+    2. Если уверенность классификатора низкая -> админу
     3. Если район не определён -> админу
     4. Иначе -> главе района
     """
