@@ -1,0 +1,10 @@
+python-telegram-bot==20.7
+torch
+torchvision
+Pillow
+numpy
+geopy
+exifread
+transformers
+aiohttp
+aiosqlite
