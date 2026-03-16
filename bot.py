@@ -52,9 +52,6 @@ from geo_utils import (
     detect_location_by_ocr,
 )
 
-
-# КНОПКИ
-
 BTN_SEND_PHOTO = r"^(?:📸\ufe0f?\s*)?Отправить\s*фото\s*$"
 BTN_MY_REPORTS = r"^(?:📋\ufe0f?\s*)?Мои\s*репорты\s*$"
 BTN_HELP      = r"^(?:❓\ufe0f?\s*)?Помощь\s*$"
@@ -123,7 +120,6 @@ async def download_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     uid = update.effective_user.id
     path = os.path.join(TEMP_FOLDER, f"{uid}_{ts}.jpg")
     await tg_file.download_to_drive(path)
-    print(f"   📥 PHOTO: {path}")
     return path
 
 
@@ -135,7 +131,6 @@ async def download_document_image(update: Update, context: ContextTypes.DEFAULT_
     filename = doc.file_name or "image.jpg"
     path = os.path.join(TEMP_FOLDER, f"{uid}_{ts}_{filename}")
     await tg_file.download_to_drive(path)
-    print(f"   📎 DOCUMENT: {path}")
     return path
 
 
@@ -162,12 +157,10 @@ async def btn_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "❓ ПОМОЩЬ\n\n"
         "📸 Отправить фото — новая заявка\n"
         "📋 Мои репорты — ваши заявки\n\n"
-        "Двухэтапная проверка:\n"
-        "1) 🤖 AI-детектор\n"
-        "2) 🧠 Классификатор (свалка / стройматериалы / другое)\n\n"
-        "Если GPS в EXIF нет — пробуем OCR.\n"
-        "Если и это не помогло — попросим район или геолокацию.\n\n"
-        "❌ Отмена — возвращает в меню"
+        "Проверка идёт в 2 этапа:\n"
+        "1) AI-детектор\n"
+        "2) Классификатор: свалка / стройматериалы / другое\n\n"
+        "Если EXIF/GPS нет — бот попробует OCR, потом попросит район/геолокацию."
     )
     await update.message.reply_text(text, reply_markup=menu(user.id))
 
@@ -222,8 +215,7 @@ async def cmd_pending(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text = (
             f"📋 Заявка #{r['id']}\n"
             f"👤 От: {r.get('username')}\n"
-            f"📊 Уверенность: {int((r.get('confidence') or 0) * 100)}%\n"
-            f"📍 Район: {DISTRICT_HEADS.get(r.get('district'), {}).get('name', '—')}"
+            f"📊 Уверенность: {int((r.get('confidence') or 0) * 100)}%"
         )
         kb = InlineKeyboardMarkup([[
             InlineKeyboardButton("✅ Принять", callback_data=f"{CB_ADM_PREFIX}yes_{r['id']}"),
@@ -249,7 +241,7 @@ async def btn_send_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     kb = ReplyKeyboardMarkup([["❌ Отмена"]], resize_keyboard=True, one_time_keyboard=True)
     await update.message.reply_text(
         "📸 Пришлите фото свалки.\n\n"
-        "Совет: лучше как ФАЙЛ/ДОКУМЕНТ 📎\n\n"
+        "Совет: лучше отправлять как ФАЙЛ/ДОКУМЕНТ 📎\n\n"
         "Или нажмите «❌ Отмена».",
         reply_markup=kb,
     )
@@ -260,22 +252,22 @@ async def process_image_file(update: Update, context: ContextTypes.DEFAULT_TYPE,
     user = update.effective_user
     context.user_data["photo_path"] = path
 
-    # 0) EXIF
+    # 0. EXIF
     exif_data = analyze_exif_full(path)
     context.user_data["exif_data"] = exif_data
     await update.message.reply_text(f"📋 EXIF:\n\n{get_exif_summary(exif_data)}")
 
-    # 1) ЭТАП 1 — AI detector
+    # 1. ЭТАП 1 — AI detector
     ai = ai_detector.detect(path)
     ai_conf = ai.get("confidence", 0.0)
     ai_reasons = ai.get("reasons", [])
-    ai_reasons_text = "\n".join([f"• {r}" for r in ai_reasons[:3]]) if ai_reasons else "• Нет данных"
+    ai_reasons_text = "\n".join([f"• {r}" for r in ai_reasons[:4]]) if ai_reasons else "• Нет данных"
 
-    # 1.1 Сильный AI -> сразу отклоняем
+    # 1.1 Явный AI -> сразу отклоняем
     if ai.get("is_ai_generated"):
         await update.message.reply_text(
             "🚫 Фото отклонено!\n\n"
-            "🤖 Первый этап проверки показал, что фото очень похоже на AI-генерацию.\n"
+            "🤖 Первый этап проверки показал высокую вероятность AI-генерации.\n"
             f"📊 Уверенность: {int(ai_conf * 100)}%\n\n"
             f"📝 Причины:\n{ai_reasons_text}\n\n"
             "🔄 Пожалуйста, отправьте реальное фото 📸",
@@ -284,18 +276,18 @@ async def process_image_file(update: Update, context: ContextTypes.DEFAULT_TYPE,
         context.user_data.clear()
         return ConversationHandler.END
 
-    # 1.2 Подозрение на AI -> НЕ отклоняем, но потом только админу
+    # 1.2 Подозрение на AI
     suspicious_ai = ai.get("suspicious", False)
     if suspicious_ai:
         await update.message.reply_text(
             "⚠️ Фото подозрительно похоже на AI\n\n"
-            f"📊 Уверенность: {int(ai_conf * 100)}%\n"
+            f"📊 Уверенность: {int(ai_conf * 100)}%\n\n"
             f"📝 Причины:\n{ai_reasons_text}\n\n"
             "➡️ Продолжаю второй этап проверки.\n"
-            "Если это окажется свалка — заявка всё равно пойдёт на проверку админу."
+            "Если это свалка — заявка пойдёт на проверку админу."
         )
 
-    # 2) ЭТАП 2 — classifier
+    # 2. ЭТАП 2 — classifier
     cls = classifier.classify(path)
     if cls.get("class") == "error":
         await update.message.reply_text(
@@ -318,7 +310,7 @@ async def process_image_file(update: Update, context: ContextTypes.DEFAULT_TYPE,
         f"📈 Вероятности:\n{probs_text(probs)}"
     )
 
-    # 2.1 Если не свалка — отклоняем
+    # 2.1 НЕ СВАЛКА
     if predicted != "garbage":
         if predicted == "construction":
             reason = "🏗️ На фото обнаружены стройматериалы."
@@ -337,14 +329,32 @@ async def process_image_file(update: Update, context: ContextTypes.DEFAULT_TYPE,
         context.user_data.clear()
         return ConversationHandler.END
 
-    # 2.2 Если это свалка
-    await update.message.reply_text("✅ На фото обнаружена свалка 🗑️\n⏳ Определяю местоположение...")
+    # 2.2 ЭТО СВАЛКА
+    no_exif = not exif_data.get("has_exif", False)
+
+    # ЖЁСТКОЕ ДОПОЛНИТЕЛЬНОЕ ПРАВИЛО:
+    # если это свалка, EXIF нет и есть даже умеренное подозрение на AI — только админу
+    if predicted == "garbage" and no_exif and ai_conf >= 0.25:
+        suspicious_ai = True
+        await update.message.reply_text(
+            "⚠️ Фото будет отправлено только на проверку админу.\n\n"
+            "Причина:\n"
+            "• На фото обнаружена свалка 🗑️\n"
+            "• EXIF-данные отсутствуют ❌\n"
+            f"• Есть подозрение на AI: {int(ai_conf * 100)}%\n\n"
+            "➡️ Продолжаю определение местоположения..."
+        )
+    else:
+        await update.message.reply_text(
+            "✅ На фото обнаружена свалка 🗑️\n"
+            "⏳ Определяю местоположение..."
+        )
 
     context.user_data["suspicious_ai"] = suspicious_ai
     context.user_data["ai_confidence"] = ai_conf
     context.user_data["ai_reasons"] = ai_reasons
 
-    # 3) Метаданные EXIF/XMP
+    # 3. EXIF/XMP location
     meta_loc = await asyncio.to_thread(extract_location_from_metadata, path)
     if meta_loc.get("found"):
         lat = meta_loc["latitude"]
@@ -368,7 +378,7 @@ async def process_image_file(update: Update, context: ContextTypes.DEFAULT_TYPE,
         )
         return await show_confirmation(update, context)
 
-    # 4) OCR
+    # 4. OCR
     city = None
     try:
         from config import CITY_NAME
@@ -400,7 +410,7 @@ async def process_image_file(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await update.message.reply_text(msg)
         return await show_confirmation(update, context)
 
-    # 5) Если не нашли — просим район/геолокацию
+    # 5. Ручной выбор
     await update.message.reply_text(
         "📍 Не удалось определить место автоматически.\n\n"
         "Выберите район кнопкой или отправьте геолокацию вручную."
@@ -451,61 +461,49 @@ async def cb_choose_district(update: Update, context: ContextTypes.DEFAULT_TYPE)
     user = update.effective_user
     data = query.data
 
-    print(f"🔘 cb_choose_district: {data}")
-
-    try:
-        if data == CB_SEND_LOCATION:
-            kb = ReplyKeyboardMarkup(
-                [[KeyboardButton("📍 Отправить геолокацию", request_location=True)]],
-                resize_keyboard=True,
-                one_time_keyboard=True,
-            )
-            await query.edit_message_text("📍 Хорошо, отправьте геолокацию кнопкой ниже 👇")
-            await context.bot.send_message(chat_id=user.id, text="👇 Нажмите кнопку:", reply_markup=kb)
-            return WAITING_LOCATION
-
-        if not data.startswith(CB_DISTRICT_PREFIX):
-            await query.edit_message_text("❌ Неизвестная кнопка.")
-            return WAITING_LOCATION
-
-        district_key = data.replace(CB_DISTRICT_PREFIX, "", 1)
-
-        if district_key not in DISTRICT_HEADS or district_key not in DISTRICT_BOUNDARIES:
-            await query.edit_message_text("❌ Район не настроен в config.py.")
-            return WAITING_LOCATION
-
-        bounds = DISTRICT_BOUNDARIES[district_key]
-        lat = bounds["center_lat"]
-        lon = bounds["center_lon"]
-
-        context.user_data["district"] = district_key
-        context.user_data["latitude"] = lat
-        context.user_data["longitude"] = lon
-        context.user_data["location_source"] = "manual_district"
-
-        await query.edit_message_text(f"✅ Выбран район: {DISTRICT_HEADS[district_key]['name']}\n⏳ Определяю адрес…")
-
-        address = await get_address_from_coords(lat, lon)
-        context.user_data["address"] = address
-
-        return await show_confirmation_to_chat(context.bot, user.id, context)
-
-    except Exception as e:
-        print(f"❌ cb_choose_district error: {e}")
-        try:
-            await query.answer("Ошибка при обработке района", show_alert=True)
-        except Exception:
-            pass
+    if data == CB_SEND_LOCATION:
+        kb = ReplyKeyboardMarkup(
+            [[KeyboardButton("📍 Отправить геолокацию", request_location=True)]],
+            resize_keyboard=True,
+            one_time_keyboard=True,
+        )
+        await query.edit_message_text("📍 Хорошо, отправьте геолокацию кнопкой ниже 👇")
+        await context.bot.send_message(chat_id=user.id, text="👇 Нажмите кнопку:", reply_markup=kb)
         return WAITING_LOCATION
+
+    if not data.startswith(CB_DISTRICT_PREFIX):
+        await query.edit_message_text("❌ Неизвестная кнопка.")
+        return WAITING_LOCATION
+
+    district_key = data.replace(CB_DISTRICT_PREFIX, "", 1)
+
+    if district_key not in DISTRICT_HEADS or district_key not in DISTRICT_BOUNDARIES:
+        await query.edit_message_text("❌ Район не настроен в config.py.")
+        return WAITING_LOCATION
+
+    bounds = DISTRICT_BOUNDARIES[district_key]
+    lat = bounds["center_lat"]
+    lon = bounds["center_lon"]
+
+    context.user_data["district"] = district_key
+    context.user_data["latitude"] = lat
+    context.user_data["longitude"] = lon
+    context.user_data["location_source"] = "manual_district"
+
+    await query.edit_message_text(
+        f"✅ Выбран район: {DISTRICT_HEADS[district_key]['name']}\n"
+        f"⏳ Определяю адрес…"
+    )
+
+    address = await get_address_from_coords(lat, lon)
+    context.user_data["address"] = address
+
+    return await show_confirmation_from_bot(context.bot, user.id, context)
 
 
 async def show_confirmation(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     user = update.effective_user
     return await show_confirmation_from_bot(context.bot, user.id, context)
-
-
-async def show_confirmation_to_chat(bot, chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> int:
-    return await show_confirmation_from_bot(bot, chat_id, context)
 
 
 async def show_confirmation_from_bot(bot, chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -517,15 +515,21 @@ async def show_confirmation_from_bot(bot, chat_id: int, context: ContextTypes.DE
     dist = d.get("district")
     dist_name = DISTRICT_HEADS.get(dist, {}).get("name", "НЕ ОПРЕДЕЛЁН")
     head_name = DISTRICT_HEADS.get(dist, {}).get("head_name", "—")
+
     src = (d.get("location_source") or "—").upper()
     suspicious_ai = d.get("suspicious_ai", False)
+    ai_conf = d.get("ai_confidence", 0.0)
 
     if suspicious_ai:
-        route = "🤖 Есть подозрение на AI — заявка будет отправлена админу на проверку"
+        route = (
+            "🤖 Есть подозрение на AI-генерацию.\n"
+            f"📊 Уровень подозрения: {int(ai_conf * 100)}%\n"
+            "👀 Заявка будет отправлена только админу на проверку."
+        )
     elif dist in DISTRICT_HEADS and conf >= CONFIDENCE_THRESHOLD:
-        route = f"📤 Будет отправлено главе района: {dist_name}"
+        route = f"📤 Заявка будет отправлена главе района: {dist_name}"
     else:
-        route = "👀 Будет отправлено админу на проверку (район не определён или уверенность низкая)"
+        route = "👀 Заявка будет отправлена админу на проверку."
 
     text = (
         "📋 Подтверждение заявки\n\n"
@@ -587,9 +591,8 @@ async def cb_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     sent_to = await route_report(context.bot, rid, d)
 
     if sent_to == "head":
-        dist = d.get("district")
-        dist_name = DISTRICT_HEADS.get(dist, {}).get("name", "район")
-        await q.edit_message_text(f"✅ Заявка #{rid} отправлена главе района: {dist_name}")
+        dist_name = DISTRICT_HEADS.get(d.get("district"), {}).get("name", "район")
+        await q.edit_message_text(f"✅ Заявка #{rid} отправлена главе: {dist_name}")
     else:
         await q.edit_message_text(f"📝 Заявка #{rid} отправлена админу на проверку.")
 
@@ -611,20 +614,24 @@ async def route_report(bot, report_id: int, data: dict) -> str:
     suspicious_ai = data.get("suspicious_ai", False)
 
     if suspicious_ai:
+        print("   👀 Маршрут: админу (подозрение на AI)")
         await send_to_admin(bot, report_id, data)
         await update_report_status(report_id, "sent_to_admin")
         return "admin"
 
     if conf < CONFIDENCE_THRESHOLD:
+        print("   👀 Маршрут: админу (низкая уверенность классификатора)")
         await send_to_admin(bot, report_id, data)
         await update_report_status(report_id, "sent_to_admin")
         return "admin"
 
     if not district or district not in DISTRICT_HEADS or not DISTRICT_HEADS[district].get("telegram_id"):
+        print("   👀 Маршрут: админу (район не определён)")
         await send_to_admin(bot, report_id, data)
         await update_report_status(report_id, "sent_to_admin")
         return "admin"
 
+    print(f"   📤 Маршрут: главе района {district}")
     await send_to_head(bot, report_id, data, district)
     await update_report_status(report_id, "sent_to_head", district)
     return "head"
@@ -658,12 +665,14 @@ async def send_to_admin(bot, report_id: int, data: dict):
     percent = int(data["classification"]["confidence"] * 100)
     dist = data.get("district")
     dist_name = DISTRICT_HEADS.get(dist, {}).get("name", "—")
+    ai_conf = int(data.get("ai_confidence", 0) * 100)
 
     text = (
         f"👀 На проверку #{report_id}\n\n"
         f"📍 Адрес: {data.get('address', '—')}\n"
         f"🏘 Район: {dist_name}\n"
-        f"📊 Уверенность ИИ: {percent}%"
+        f"📊 Уверенность ИИ (свалка): {percent}%\n"
+        f"🤖 AI-подозрение: {ai_conf}%"
     )
 
     kb = InlineKeyboardMarkup([[
@@ -775,15 +784,11 @@ def main():
     app.add_handler(CommandHandler("pending", cmd_pending))
     app.add_handler(conv)
 
-    # кнопки вне диалога
     app.add_handler(MessageHandler(filters.Regex(BTN_MY_REPORTS), btn_reports))
     app.add_handler(MessageHandler(filters.Regex(BTN_HELP), btn_help))
     app.add_handler(MessageHandler(filters.Regex(BTN_ADMIN), btn_admin_panel))
 
-    # админские inline
     app.add_handler(CallbackQueryHandler(cb_admin, pattern=r"^adm_"))
-
-    # неизвестный текст
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, unknown_text))
 
     async def run():

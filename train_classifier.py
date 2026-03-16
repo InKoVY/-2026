@@ -161,7 +161,7 @@ def train_model(model, train_loader, val_loader, device, classes):
         train_correct = 0
         train_total = 0
 
-        for batch_idx, (images, labels) in enumerate(train_loader):
+        for images, labels in train_loader:
             images, labels = images.to(device), labels.to(device)
 
             outputs = model(images)
@@ -231,7 +231,6 @@ def main():
 
     train_loader, val_loader, classes = prepare_data()
     model = create_model(num_classes=len(classes))
-
     best_acc = train_model(model, train_loader, val_loader, device, classes)
 
     print("\n🎉 ОБУЧЕНИЕ ЗАВЕРШЕНО")
